@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>Case Review · MCP Apps</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #dfe3ea;
+      --text: #1c2430;
+      --muted: #5c677d;
+      --accent: #1d4ed8;
+      --warn: #b45309;
+      --ok: #15803d;
+      --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    h2 { font-size: 14px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kv { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+    .kv:last-child { border-bottom: none; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e8eefc; color: var(--accent); }
+    .badge.warn { background: #fef3c7; color: var(--warn); }
+    .badge.ok { background: #dcfce7; color: var(--ok); }
+    .badge.danger { background: #fee2e2; color: var(--danger); }
+    ul { margin: 0; padding-left: 18px; font-size: 13px; }
+    li { margin-bottom: 4px; }
+    .flag-box { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+    select, button {
+      font-size: 13px;
+      padding: 7px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+    }
+    button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; font-weight: 600; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .status { font-size: 13px; margin-top: 8px; color: var(--muted); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1 id="title">Case Review (waiting for tool result...)</h1>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Assessment & Financial</h2>
+      <div id="assessment-body"></div>
+    </div>
+    <div class="card">
+      <h2>Responsible Parties & Conflicts</h2>
+      <div id="parties-body"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 12px;">
+    <h2>Evidence Refs & Trace Linkage</h2>
+    <ul id="evidence-list"></ul>
+  </div>
+
+  <div class="card" style="margin-top: 12px;">
+    <h2>Trace Timeline</h2>
+    <ul id="timeline-list"></ul>
+  </div>
+
+  <div class="card" style="margin-top: 12px;">
+    <h2>Operator Action: Flag Case</h2>
+    <div class="flag-box">
+      <select id="reason-select">
+        <option value="LOW_CONFIDENCE_REVIEW">LOW_CONFIDENCE_REVIEW</option>
+        <option value="HIGH_REFUND_CHECK">HIGH_REFUND_CHECK</option>
+        <option value="CONFLICT_VERIFICATION">CONFLICT_VERIFICATION</option>
+        <option value="UNLINKED_EVIDENCE_FOUND">UNLINKED_EVIDENCE_FOUND</option>
+      </select>
+      <button id="flag-btn" type="button" disabled>Flag Case</button>
+    </div>
+    <div id="flag-status" class="status"></div>
+  </div>
+
+  <script>
+    (function () {
+      let currentCaseId = null;
+      let nextId = 1;
+      const pending = new Map();
+
+      function sendRequest(method, params) {
+        const id = nextId++;
+        window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+        });
+      }
+
+      function sendNotification(method, params) {
+        window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+      }
+
+      function notifySize() {
+        const height = Math.ceil(document.documentElement.scrollHeight);
+        const width = Math.ceil(document.documentElement.scrollWidth);
+        sendNotification("ui/notifications/size-changed", { width, height });
+      }
+
+      function clearEl(el) {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      }
+
+      function addKv(parent, label, value) {
+        const row = document.createElement("div");
+        row.className = "kv";
+        const k = document.createElement("span");
+        k.textContent = label;
+        const v = document.createElement("strong");
+        v.textContent = value;
+        row.appendChild(k);
+        row.appendChild(v);
+        parent.appendChild(row);
+      }
+
+      function renderReview(data) {
+        if (!data || !data.case_id) return;
+        currentCaseId = data.case_id;
+        document.getElementById("title").textContent = "Case Review · " + data.case_id;
+        document.getElementById("flag-btn").disabled = false;
+
+        const aBody = document.getElementById("assessment-body");
+        clearEl(aBody);
+        const a = data.assessment || {};
+        const fin = data.financial_resolution || {};
+        addKv(aBody, "Primary Issue", String(a.primary_issue || "-"));
+        addKv(aBody, "Case Status", String(a.case_status || "-"));
+        addKv(aBody, "Confidence", String(a.confidence ?? "-"));
+        addKv(aBody, "Refund (BRL)", String(fin.recommended_refund_brl ?? 0));
+        const lines = fin.refund_lines || [];
+        addKv(aBody, "Refund Lines", lines.length ? lines.map(l => l.reason_code + ": " + l.amount_brl).join(", ") : "None");
+
+        const pBody = document.getElementById("parties-body");
+        clearEl(pBody);
+        const parties = data.responsible_parties || [];
+        addKv(pBody, "Parties", parties.length ? parties.map(p => p.party_type + (p.party_id ? " (" + p.party_id + ")" : "")).join(", ") : "None");
+        const conflicts = data.data_conflicts || [];
+        addKv(pBody, "Data Conflicts", conflicts.length ? conflicts.map(c => c.field + " -> " + c.selected_source).join("; ") : "None");
+
+        const evList = document.getElementById("evidence-list");
+        clearEl(evList);
+        (data.evidence_refs || []).forEach(item => {
+          const li = document.createElement("li");
+          const code = document.createElement("code");
+          code.textContent = item.evidence_ref;
+          const badge = document.createElement("span");
+          badge.className = "badge " + (item.consumed_by === "không liên kết" ? "danger" : "ok");
+          badge.style.marginLeft = "8px";
+          badge.textContent = item.consumed_by;
+          li.appendChild(code);
+          li.appendChild(badge);
+          evList.appendChild(li);
+        });
+
+        const tlList = document.getElementById("timeline-list");
+        clearEl(tlList);
+        (data.timeline || []).forEach(ev => {
+          const li = document.createElement("li");
+          li.textContent = "[" + (ev.occurred_at || "") + "] " + ev.actor + " · " + ev.event_type + (ev.decision_code ? " (" + ev.decision_code + ")" : "");
+          tlList.appendChild(li);
+        });
+
+        notifySize();
+      }
+
+      window.addEventListener("message", (event) => {
+        if (event.source !== window.parent) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          const { resolve, reject } = pending.get(msg.id);
+          pending.delete(msg.id);
+          if (msg.error) reject(msg.error);
+          else resolve(msg.result);
+          return;
+        }
+        if (msg.method === "ui/notifications/tool-input") {
+          const args = msg.params && msg.params.arguments;
+          if (args && args.case_id) {
+            document.getElementById("title").textContent = "Loading case " + args.case_id + "...";
+          }
+        } else if (msg.method === "ui/notifications/tool-result") {
+          const sc = msg.params && msg.params.structuredContent;
+          renderReview(sc);
+        }
+      });
+
+      document.getElementById("flag-btn").addEventListener("click", async () => {
+        if (!currentCaseId) return;
+        const reason = document.getElementById("reason-select").value;
+        const statusEl = document.getElementById("flag-status");
+        statusEl.textContent = "Sending flag_case...";
+        try {
+          const res = await sendRequest("tools/call", {
+            name: "flag_case",
+            arguments: { case_id: currentCaseId, reason_code: reason }
+          });
+          const text = (res && res.content && res.content[0] && res.content[0].text) || "Flagged";
+          statusEl.textContent = text;
+        } catch (err) {
+          statusEl.textContent = "Flag error: " + String(err && err.message ? err.message : err);
+        }
+        notifySize();
+      });
+
+      sendRequest("ui/initialize", {
+        protocolVersion: "2026-01-26",
+        appCapabilities: { tools: {} }
+      }).then(() => {
+        sendNotification("ui/notifications/initialized", {});
+        notifySize();
+      }).catch(() => {});
+    })();
+  </script>
+</body>
+</html>
